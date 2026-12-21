@@ -1,7 +1,7 @@
 [project]
 name = "publicador"
 version = "0.1.0"
-description = "Daemon que publica automaticamente vídeos no YouTube e no TikTok em horários configuráveis"
+description = "Daemon que publica automaticamente vídeos no YouTube e no TikTok em horários configuráveis, com abertura gerada por IA (Gemini)"
 requires-python = ">=3.12"
 dependencies = [
     "google-api-python-client>=2.140",
@@ -9,6 +9,7 @@ dependencies = [
     "google-auth>=2.34",
     "requests>=2.32",
     "pydantic>=2.8",
+    "pillow>=10.1",
     "tzdata>=2024.1",
 ]
 

@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import time
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from publicador import ledger, paths, state
+from publicador import conteudo, ledger, paths, state
 from publicador.config import AppConfig, load_config
 from publicador.file_watcher import arquivo_esta_estavel, proximo_video
 from publicador.logging_setup import setup_logging
@@ -38,7 +39,15 @@ def _ler_legenda(path: Path) -> str | None:
         return None
 
 
+def _sidecar(video: Path) -> Path:
+    return video.with_name(video.name + ".json")
+
+
 def _purgar_postados(retencao_dias: int) -> None:
+    """Apaga vídeos vencidos de postados/ junto com o JSON de cada um.
+
+    O JSON nunca é avaliado pela idade dele: sai junto com o vídeo, ou
+    sozinho se o vídeo já não existir mais (apagado à mão, por exemplo)."""
     if not paths.POSTADOS.exists():
         return
     limite = time.time() - retencao_dias * 86400
@@ -46,8 +55,15 @@ def _purgar_postados(retencao_dias: int) -> None:
         if not arquivo.is_file():
             continue
         try:
+            if arquivo.name.endswith(".json"):
+                video = arquivo.with_name(arquivo.name[: -len(".json")])
+                if not video.exists():
+                    arquivo.unlink()
+                    logger.info("Removido JSON órfão de postados/: %s", arquivo.name)
+                continue
             if arquivo.stat().st_mtime < limite:
                 arquivo.unlink()
+                _sidecar(arquivo).unlink(missing_ok=True)
                 logger.info("Removido de postados/ por retenção: %s", arquivo.name)
         except OSError:
             logger.exception("Falha ao avaliar/remover %s de postados/", arquivo.name)
@@ -60,16 +76,34 @@ def _mover(origem: Path, destino_dir: Path) -> Path:
     return destino
 
 
-def _gravar_sidecar_falha(destino: Path, resultados: dict[str, PublishResult]) -> None:
-    sidecar = destino.with_name(destino.name + ".json")
-    sidecar.write_text(
-        json.dumps(
-            {p: r.model_dump() for p, r in resultados.items()},
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+def _gravar_json(destino: Path, dados: dict) -> None:
+    try:
+        _sidecar(destino).write_text(
+            json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        logger.exception("Não foi possível gravar o JSON de %s", destino.name)
+
+
+def _gravar_sidecar_falha(
+    destino: Path, resultados: dict[str, PublishResult], metadados: dict | None
+) -> None:
+    dados: dict = {p: r.model_dump() for p, r in resultados.items()}
+    if metadados is not None:
+        dados["conteudo"] = metadados
+    _gravar_json(destino, dados)
+
+
+def _mover_para_postados(video: Path, metadados: dict | None) -> None:
+    destino = _mover(video, paths.POSTADOS)
+    # shutil.move preserva o mtime da cópia original; a retenção tem que
+    # contar a partir da postagem, não de quando o arquivo entrou na fila.
+    try:
+        os.utime(destino)
+    except OSError:
+        logger.warning("Não foi possível atualizar a data de %s", destino.name)
+    if metadados is not None:
+        _gravar_json(destino, metadados)
 
 
 def _resultado_anterior(
@@ -110,7 +144,7 @@ def _construir_provider(plataforma: str, config: AppConfig) -> PublisherProvider
     raise ValueError(f"Plataforma desconhecida: {plataforma}")
 
 
-def _publicar(video: Path, config: AppConfig, legenda: str) -> None:
+def _publicar(video: Path, config: AppConfig, legenda_fixa: str) -> None:
     hash_arquivo = ledger.calcular_hash(video)
     entrada_existente = ledger.buscar_publicacao(paths.LEDGER_PATH, hash_arquivo)
     if ledger.ja_publicado_com_sucesso(entrada_existente, config.plataformas_ativas):
@@ -122,8 +156,8 @@ def _publicar(video: Path, config: AppConfig, legenda: str) -> None:
         _mover(video, paths.POSTADOS)
         return
 
-    titulo = video.stem
     resultados: dict[str, PublishResult] = {}
+    pendentes: list[str] = []
 
     # Filtro logo no início: só entram no ciclo as plataformas de
     # config.plataformas_ativas — nenhuma tentativa de upload é feita para
@@ -152,21 +186,33 @@ def _publicar(video: Path, config: AppConfig, legenda: str) -> None:
             )
             continue
 
-        provider = _construir_provider(plataforma, config)
-        resultados[plataforma] = provider.publish(video, titulo, legenda)
+        pendentes.append(plataforma)
+
+    # Gemini + TTS + ffmpeg só rodam se de fato houver upload a fazer.
+    pasta_tmp = paths.TMP_DIR / f"{int(time.time())}"
+    publicacao: conteudo.Publicacao | None = None
+    try:
+        if pendentes:
+            publicacao = conteudo.preparar(video, config, legenda_fixa, pasta_tmp)
+            for plataforma in pendentes:
+                provider = _construir_provider(plataforma, config)
+                resultados[plataforma] = provider.publish(
+                    publicacao.video, publicacao.titulo, publicacao.legenda
+                )
+    finally:
+        shutil.rmtree(pasta_tmp, ignore_errors=True)
 
     ledger.registrar(paths.LEDGER_PATH, video.name, hash_arquivo, resultados)
+    metadados = publicacao.metadados if publicacao is not None else None
 
     if all(r.status == "sucesso" for r in resultados.values()):
-        _mover(video, paths.POSTADOS)
+        _mover_para_postados(video, metadados)
     else:
         destino = _mover(video, paths.FALHAS)
-        _gravar_sidecar_falha(destino, resultados)
+        _gravar_sidecar_falha(destino, resultados, metadados)
 
 
-def _horario_pendente(
-    horarios: list[str], hora_atual: str, hoje: date
-) -> str | None:
+def _horario_pendente(horarios: list[str], hora_atual: str, hoje: date) -> str | None:
     """O horário mais antigo já vencido (<= hora_atual) que ainda não foi
     publicado hoje, ou None se nenhum estiver pendente.
 
@@ -179,9 +225,8 @@ def _horario_pendente(
     pendentes = sorted(
         h
         for h in horarios
-        if h <= hora_atual and not state.ja_publicou_neste_horario(
-            paths.STATE_PATH, hoje, h
-        )
+        if h <= hora_atual
+        and not state.ja_publicou_neste_horario(paths.STATE_PATH, hoje, h)
     )
     return pendentes[0] if pendentes else None
 
@@ -213,14 +258,12 @@ def _tick(
         video = proximo_video(paths.A_POSTAR)
         if video is None:
             logger.info(
-                "Horário de publicação %s chegou, mas não há vídeos em "
-                "'a postar'",
+                "Horário de publicação %s chegou, mas não há vídeos em 'a postar'",
                 horario,
             )
         elif not arquivo_esta_estavel(video):
             logger.info(
-                "%s ainda parece estar sendo copiado, tentando de novo no "
-                "próximo tick",
+                "%s ainda parece estar sendo copiado, tentando de novo no próximo tick",
                 video.name,
             )
         else:

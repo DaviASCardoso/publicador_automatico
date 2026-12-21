@@ -24,6 +24,15 @@ TOKENS_TIKTOK_PATH = APP_DATA_DIR / "tokens_tiktok.json"
 CLIENT_SECRET_PATH = APP_DATA_DIR / "client_secret.json"
 TIKTOK_APP_CREDENTIALS_PATH = APP_DATA_DIR / "tiktok_app.json"
 
+# Chave da Gemini API (AI Studio): um arquivo de texto só com a chave, fora da
+# pasta compartilhada. A variável de ambiente GEMINI_API_KEY, se existir, tem
+# prioridade (útil para testar no PC).
+GEMINI_API_KEY_PATH = APP_DATA_DIR / "gemini_api_key.txt"
+# Últimos ganchos gerados, para pedir ao Gemini que não os repita.
+GANCHOS_PATH = APP_DATA_DIR / "ganchos.jsonl"
+# Arquivos temporários da montagem (disco local, não o Samba nem o /tmp).
+TMP_DIR = APP_DATA_DIR / "tmp"
+
 # Arquivos que cada plataforma precisa ter presentes para poder publicar.
 # Usado para detectar credencial faltando ANTES de tentar o upload.
 CREDENCIAIS_POR_PLATAFORMA: dict[str, list[Path]] = {

@@ -40,6 +40,21 @@ class AppConfig(BaseModel):
         | None
     ) = None
 
+    # Abertura com IA (Gemini + TTS + ffmpeg). Tudo tem padrão, então um
+    # config.json antigo continua válido.
+    abertura_ativa: bool = True
+    gemini_modelo: str = Field(default="gemini-flash-latest", min_length=1)
+    gemini_modelo_tts: str = Field(default="gemini-2.5-flash-preview-tts", min_length=1)
+    tts_voz: str = Field(default="Fenrir", min_length=1)
+    tts_prompt_estilo: str = (
+        "Narre em português do Brasil, como locutor de vídeo curto: tom "
+        "empolgado e intrigante, ritmo rápido, sem pausas longas"
+    )
+    anexar_legenda_fixa: bool = True
+    duracao_maxima_segundos: float = Field(default=180, gt=10, le=180)
+    ffmpeg_threads: int = Field(default=2, ge=1, le=8)
+    fonte_texto: str | None = None
+
     @model_validator(mode="before")
     @classmethod
     def _migra_horario_singular(cls, data: object) -> object:
