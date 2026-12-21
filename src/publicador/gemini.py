@@ -30,12 +30,14 @@ _TIMEOUT_UPLOAD = 600
 _ESPERA_PROCESSAMENTO_MAX = 300
 _TENTATIVAS = 3
 
-# Formato de áudio que o Gemini TTS devolve: PCM 16 bits, mono, 24 kHz.
+# Taxa padrão do PCM cru dos modelos TTS 2.5 (16 bits, mono).
 _TTS_TAXA = 24000
 
 
 class ErroGemini(Exception):
-    pass
+    def __init__(self, mensagem: str, status_http: int | None = None) -> None:
+        super().__init__(mensagem)
+        self.status_http = status_http
 
 
 class ConteudoCorte(BaseModel):
@@ -115,6 +117,7 @@ class GeminiClient:
         """POST com até 3 tentativas para 429/5xx (o plano grátis devolve 503
         "overloaded" com alguma frequência)."""
         ultimo_erro = ""
+        status_http: int | None = None
         for tentativa in range(1, _TENTATIVAS + 1):
             try:
                 resp = self._sessao.post(url, json=corpo, timeout=_TIMEOUT_REQ)
@@ -124,6 +127,7 @@ class GeminiClient:
                 if resp.ok:
                     return resp.json()
                 ultimo_erro = _erro_http("", resp)
+                status_http = resp.status_code
                 if resp.status_code != 429 and resp.status_code < 500:
                     break
             if tentativa < _TENTATIVAS:
@@ -134,7 +138,7 @@ class GeminiClient:
                     espera,
                 )
                 time.sleep(espera)
-        raise ErroGemini(ultimo_erro)
+        raise ErroGemini(ultimo_erro, status_http)
 
     # ----------------------------------------------------------- File API
 
@@ -262,8 +266,29 @@ class GeminiClient:
     def narrar(
         self, texto: str, voz: str, prompt_estilo: str, modelo: str, destino: Path
     ) -> float:
-        """Gera a narração em `destino` (.wav) e devolve a duração em segundos."""
-        estilo = prompt_estilo.strip().rstrip(":").strip()
+        """Gera a narração em `destino` (.wav) e devolve a duração em segundos.
+
+        Os modelos de TTS mudaram de API: os 2.5 usam generateContent (estilo
+        como prefixo do texto, áudio PCM cru); os 3.x usam a Interactions API
+        (estilo em `speech_metadata`, que não é lido em voz alta, e WAV
+        pronto). Escolhe pelo nome do modelo e, se o formato for recusado
+        (400/404), tenta o outro uma vez."""
+        formatos = [self._tts_interactions, self._tts_generate_content]
+        if "2.5" in modelo:
+            formatos.reverse()
+        try:
+            audio, mime = formatos[0](texto, voz, prompt_estilo.strip(), modelo)
+        except ErroGemini as exc:
+            if exc.status_http not in (400, 404):
+                raise
+            logger.warning("TTS recusou o formato (%s), tentando o outro", exc)
+            audio, mime = formatos[1](texto, voz, prompt_estilo.strip(), modelo)
+        return _gravar_wav(audio, mime, destino)
+
+    def _tts_generate_content(
+        self, texto: str, voz: str, estilo: str, modelo: str
+    ) -> tuple[bytes, str]:
+        estilo = estilo.rstrip(":").strip()
         fala = f"{estilo}: {texto}" if estilo else texto
         corpo = {
             "contents": [{"parts": [{"text": fala}]}],
@@ -277,20 +302,59 @@ class GeminiClient:
         resposta = self._post_json(
             f"{_BASE}/v1beta/models/{modelo}:generateContent", corpo
         )
-        partes_audio = [
-            p["inlineData"] for p in self._partes(resposta) if "inlineData" in p
-        ]
-        pcm = b"".join(base64.b64decode(p["data"]) for p in partes_audio)
-        if not pcm:
-            raise ErroGemini("TTS não devolveu áudio")
-        taxa = _taxa_do_mime(partes_audio[0].get("mimeType", ""))
+        partes = [p["inlineData"] for p in self._partes(resposta) if "inlineData" in p]
+        audio = b"".join(base64.b64decode(p["data"]) for p in partes)
+        return audio, (partes[0].get("mimeType", "") if partes else "")
 
-        with wave.open(str(destino), "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(taxa)
-            wav.writeframes(pcm)
-        return len(pcm) / (2 * taxa)
+    def _tts_interactions(
+        self, texto: str, voz: str, estilo: str, modelo: str
+    ) -> tuple[bytes, str]:
+        item_texto: dict = {"type": "text", "text": texto}
+        if estilo:
+            item_texto["annotations"] = [{"type": "speech_metadata", "style": estilo}]
+        corpo = {
+            "model": modelo,
+            "input": [{"type": "user_input", "content": [item_texto]}],
+            "response_format": {"type": "audio"},
+            "generation_config": {"speech_config": [{"voice": voz}]},
+        }
+        resposta = self._post_json(f"{_BASE}/v1beta/interactions", corpo)
+        pedacos = list(_dados_de_audio(resposta))
+        audio = b"".join(base64.b64decode(d) for d, _ in pedacos)
+        return audio, (pedacos[0][1] if pedacos else "")
+
+
+def _dados_de_audio(no: object):
+    """Percorre a resposta da Interactions API atrás dos blocos de áudio
+    ({"data": <base64>, "mime_type": "audio/..."}), sem depender do caminho
+    exato (steps[].content[]...)."""
+    if isinstance(no, dict):
+        mime = str(no.get("mime_type") or no.get("mimeType") or "")
+        tipo = str(no.get("type", ""))
+        if isinstance(no.get("data"), str) and ("audio" in mime or tipo == "audio"):
+            yield no["data"], mime
+            return
+        for valor in no.values():
+            yield from _dados_de_audio(valor)
+    elif isinstance(no, list):
+        for valor in no:
+            yield from _dados_de_audio(valor)
+
+
+def _gravar_wav(audio: bytes, mime: str, destino: Path) -> float:
+    if not audio:
+        raise ErroGemini("TTS não devolveu áudio")
+    if audio[:4] == b"RIFF":  # já veio WAV com cabeçalho (modelos 3.x)
+        destino.write_bytes(audio)
+        with wave.open(str(destino), "rb") as wav:
+            return wav.getnframes() / wav.getframerate()
+    taxa = _taxa_do_mime(mime)  # PCM cru 16 bits mono (modelos 2.5)
+    with wave.open(str(destino), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(taxa)
+        wav.writeframes(audio)
+    return len(audio) / (2 * taxa)
 
 
 def _taxa_do_mime(mime: str) -> int:

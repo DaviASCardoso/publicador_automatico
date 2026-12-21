@@ -43,12 +43,13 @@ class AppConfig(BaseModel):
     # Abertura com IA (Gemini + TTS + ffmpeg). Tudo tem padrão, então um
     # config.json antigo continua válido.
     abertura_ativa: bool = True
-    gemini_modelo: str = Field(default="gemini-flash-latest", min_length=1)
-    gemini_modelo_tts: str = Field(default="gemini-2.5-flash-preview-tts", min_length=1)
+    gemini_modelo: str = Field(default="gemini-3.8-flash", min_length=1)
+    gemini_modelo_tts: str = Field(default="gemini-3.8-flash-tts", min_length=1)
     tts_voz: str = Field(default="Fenrir", min_length=1)
+    # Nos modelos TTS 3.x o estilo vai como anotação (não é falado); o Google
+    # recomenda frases curtas, estilo longo faz a voz "derivar".
     tts_prompt_estilo: str = (
-        "Narre em português do Brasil, como locutor de vídeo curto: tom "
-        "empolgado e intrigante, ritmo rápido, sem pausas longas"
+        "locutor brasileiro de vídeo curto, empolgado e intrigante, ritmo rápido"
     )
     anexar_legenda_fixa: bool = True
     duracao_maxima_segundos: float = Field(default=180, gt=10, le=180)
