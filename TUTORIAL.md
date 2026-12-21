@@ -1,5 +1,8 @@
 # Tutorial: credenciais, instalação e primeira execução
 
+> **Abertura com IA (Gemini + TTS):** chave do AI Studio, limites grátis,
+> escolha de voz e ativação estão em [TUTORIAL_GEMINI.md](TUTORIAL_GEMINI.md).
+
 Este tutorial cobre três partes: (1) obter as credenciais no Google Cloud e no
 TikTok for Developers, (2) instalar o daemon no notebook Ubuntu, (3) autorizar
 as contas e subir o serviço.
