@@ -94,6 +94,16 @@ fechados.
 {recentes}"""
 
 
+def _erro_http(contexto: str, resp: requests.Response) -> str:
+    """'HTTP 429 RESOURCE_EXHAUSTED: You exceeded your current quota...'"""
+    try:
+        erro = resp.json()["error"]
+        detalhe = f"{erro.get('status', '')}: {erro.get('message', '')}".strip()
+    except (ValueError, KeyError, TypeError):
+        detalhe = resp.text
+    return f"{contexto}HTTP {resp.status_code} {detalhe[:400]}"
+
+
 class GeminiClient:
     def __init__(self, api_key: str) -> None:
         self._sessao = requests.Session()
@@ -113,7 +123,7 @@ class GeminiClient:
             else:
                 if resp.ok:
                     return resp.json()
-                ultimo_erro = f"HTTP {resp.status_code}: {resp.text[:500]}"
+                ultimo_erro = _erro_http("", resp)
                 if resp.status_code != 429 and resp.status_code < 500:
                     break
             if tentativa < _TENTATIVAS:
@@ -142,9 +152,7 @@ class GeminiClient:
             timeout=_TIMEOUT_REQ,
         )
         if not inicio.ok:
-            raise ErroGemini(
-                f"File API (início) HTTP {inicio.status_code}: {inicio.text[:500]}"
-            )
+            raise ErroGemini(_erro_http("File API (início) ", inicio))
         url_upload = inicio.headers.get("x-goog-upload-url")
         if not url_upload:
             raise ErroGemini("File API não devolveu x-goog-upload-url")
@@ -161,9 +169,7 @@ class GeminiClient:
                 timeout=_TIMEOUT_UPLOAD,
             )
         if not envio.ok:
-            raise ErroGemini(
-                f"File API (envio) HTTP {envio.status_code}: {envio.text[:500]}"
-            )
+            raise ErroGemini(_erro_http("File API (envio) ", envio))
         return envio.json()["file"]
 
     def aguardar_ativo(self, arquivo: dict) -> dict:
@@ -175,9 +181,7 @@ class GeminiClient:
             time.sleep(5)
             resp = self._sessao.get(f"{_BASE}/v1beta/{nome}", timeout=_TIMEOUT_REQ)
             if not resp.ok:
-                raise ErroGemini(
-                    f"File API (status) HTTP {resp.status_code}: {resp.text[:300]}"
-                )
+                raise ErroGemini(_erro_http("File API (status) ", resp))
             arquivo = resp.json()
         if arquivo.get("state") != "ACTIVE":
             raise ErroGemini(f"Vídeo terminou no estado {arquivo.get('state')}")
