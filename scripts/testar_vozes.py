@@ -1,7 +1,7 @@
 """Gera a mesma frase em várias vozes do Gemini TTS para escolher de ouvido.
 
 Uso (no servidor):
-    cd /opt/publicador
+    cd /opt/publicador/app
     sudo -u publicador .venv/bin/python scripts/testar_vozes.py \
         --saida "/srv/publicador/vozes"
 

@@ -78,10 +78,18 @@ minutos vira algo como 50 mil tokens de entrada no Flash.
 
 ### 3.1 Atualizar o código e as dependências
 
+O código do serviço fica em **`/opt/publicador/app`** (é dali que o systemd
+roda). Os dados e credenciais ficam em `/opt/publicador/data`. Para confirmar
+de onde o serviço roda:
+
+```bash
+systemctl cat publicador.service | grep -E "WorkingDirectory|ExecStart"
+```
+
 Pelo SSH (`ssh davi@192.168.0.103`):
 
 ```bash
-cd /opt/publicador
+cd /opt/publicador/app
 sudo -u publicador git pull
 sudo -u publicador uv sync      # o mesmo comando da instalação (TUTORIAL.md, 3.2)
 ```
@@ -124,7 +132,7 @@ Nada desta seção publica vídeo, mexe em "a postar" ou reinicia o serviço.
 ### 4.1 Comparar vozes de ouvido
 
 ```bash
-cd /opt/publicador
+cd /opt/publicador/app
 sudo -u publicador .venv/bin/python scripts/testar_vozes.py --saida /srv/publicador/vozes
 ```
 

@@ -6,7 +6,7 @@ e o JSON numa pasta de saída. Não envia ao YouTube/TikTok, não move nem apaga
 nada de "a postar" (o vídeo é só lido) e não mexe no ledger nem no estado.
 
 Uso (no servidor):
-    cd /opt/publicador
+    cd /opt/publicador/app
     sudo -u publicador .venv/bin/python scripts/testar_abertura.py \
         "/srv/publicador/a postar/ALGUM CORTE.mp4" --saida /srv/publicador/teste
 
