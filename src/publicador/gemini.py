@@ -26,9 +26,13 @@ logger = logging.getLogger(__name__)
 
 _BASE = "https://generativelanguage.googleapis.com"
 _TIMEOUT_REQ = 120
+_TIMEOUT_ANALISE = 300  # assistir ao corte passa de 1 min mesmo em dia bom
 _TIMEOUT_UPLOAD = 600
 _ESPERA_PROCESSAMENTO_MAX = 300
-_TENTATIVAS = 3
+_ESPERAS = (60, 120, 240, 300)  # entre as 5 tentativas
+_PRIMEIRA_NA_RESERVA = 4  # tentativas 4 e 5 usam o modelo reserva
+# Teto de análise + narração somadas, para a postagem não atrasar sem fim.
+_TEMPO_TOTAL_MAX = 40 * 60
 
 # Taxa padrão do PCM cru dos modelos TTS 2.5 (16 bits, mono).
 _TTS_TAXA = 24000
@@ -110,34 +114,60 @@ class GeminiClient:
     def __init__(self, api_key: str) -> None:
         self._sessao = requests.Session()
         self._sessao.headers["x-goog-api-key"] = api_key
+        self._limite = time.monotonic() + _TEMPO_TOTAL_MAX
+        self.modelo_usado: str | None = None  # quem respondeu a análise
 
     # ---------------------------------------------------------------- HTTP
 
-    def _post_json(self, url: str, corpo: dict) -> dict:
-        """POST com até 3 tentativas para 429/5xx (o plano grátis devolve 503
-        "overloaded" com alguma frequência)."""
+    def _post_json(
+        self,
+        url: str,
+        corpo: dict,
+        timeout: float = _TIMEOUT_REQ,
+        url_reserva: str | None = None,
+    ) -> tuple[dict, bool]:
+        """POST com novas tentativas para rede/429/5xx: em picos de demanda o
+        plano grátis devolve 503 ou simplesmente não responde.
+
+        Com `url_reserva`, as últimas tentativas vão para ela (outro modelo).
+        Devolve a resposta e se ela veio da reserva."""
         ultimo_erro = ""
         status_http: int | None = None
-        for tentativa in range(1, _TENTATIVAS + 1):
+        total = len(_ESPERAS) + 1
+        for tentativa in range(1, total + 1):
+            na_reserva = url_reserva is not None and tentativa >= _PRIMEIRA_NA_RESERVA
+            status_http = None
+            restante = self._limite - time.monotonic()
             try:
-                resp = self._sessao.post(url, json=corpo, timeout=_TIMEOUT_REQ)
+                resp = self._sessao.post(
+                    url_reserva if na_reserva else url,
+                    json=corpo,
+                    timeout=max(10, min(timeout, restante)),
+                )
             except requests.RequestException as exc:
                 ultimo_erro = f"erro de rede: {exc}"
             else:
                 if resp.ok:
-                    return resp.json()
+                    return resp.json(), na_reserva
                 ultimo_erro = _erro_http("", resp)
                 status_http = resp.status_code
-                if resp.status_code != 429 and resp.status_code < 500:
-                    break
-            if tentativa < _TENTATIVAS:
-                espera = 20 * tentativa
-                logger.warning(
-                    "Gemini falhou (%s), tentando de novo em %ds",
-                    ultimo_erro[:200],
-                    espera,
-                )
-                time.sleep(espera)
+                if status_http != 429 and status_http < 500:
+                    if not na_reserva:
+                        break
+                    # Reserva inválida (nome errado, desativada): volta ao
+                    # modelo principal no que ainda restar de tentativas.
+                    url_reserva = None
+            if tentativa == total:
+                break
+            espera = _ESPERAS[tentativa - 1]
+            if time.monotonic() + espera >= self._limite:
+                logger.warning("Gemini: tempo total esgotado, desistindo")
+                break
+            logger.warning(
+                "Gemini falhou na tentativa %d de %d (%s), tentando de novo em %ds",
+                tentativa, total, ultimo_erro[:200], espera,
+            )  # fmt: skip
+            time.sleep(espera)
         raise ErroGemini(ultimo_erro, status_http)
 
     # ----------------------------------------------------------- File API
@@ -216,6 +246,7 @@ class GeminiClient:
         duracao: float,
         modelo: str,
         ganchos_recentes: list[str],
+        modelo_reserva: str | None = None,
     ) -> ConteudoCorte:
         arquivo = self.enviar_arquivo(video)
         try:
@@ -245,9 +276,19 @@ class GeminiClient:
                     "temperature": 1.0,
                 },
             }
-            resposta = self._post_json(
-                f"{_BASE}/v1beta/models/{modelo}:generateContent", corpo
+            resposta, na_reserva = self._post_json(
+                f"{_BASE}/v1beta/models/{modelo}:generateContent",
+                corpo,
+                timeout=_TIMEOUT_ANALISE,
+                url_reserva=(
+                    f"{_BASE}/v1beta/models/{modelo_reserva}:generateContent"
+                    if modelo_reserva and modelo_reserva != modelo
+                    else None
+                ),
             )
+            self.modelo_usado = modelo_reserva if na_reserva else modelo
+            if na_reserva:
+                logger.info("Análise feita pelo modelo reserva (%s)", modelo_reserva)
         finally:
             self.apagar_arquivo(arquivo)
 
@@ -299,7 +340,7 @@ class GeminiClient:
                 },
             },
         }
-        resposta = self._post_json(
+        resposta, _ = self._post_json(
             f"{_BASE}/v1beta/models/{modelo}:generateContent", corpo
         )
         partes = [p["inlineData"] for p in self._partes(resposta) if "inlineData" in p]
@@ -318,7 +359,7 @@ class GeminiClient:
             "response_format": {"type": "audio"},
             "generation_config": {"speech_config": [{"voice": voz}]},
         }
-        resposta = self._post_json(f"{_BASE}/v1beta/interactions", corpo)
+        resposta, _ = self._post_json(f"{_BASE}/v1beta/interactions", corpo)
         pedacos = list(_dados_de_audio(resposta))
         audio = b"".join(base64.b64decode(d) for d, _ in pedacos)
         return audio, (pedacos[0][1] if pedacos else "")

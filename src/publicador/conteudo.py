@@ -281,7 +281,11 @@ def _preparar_com_abertura(
 
     logger.info("Enviando %s ao Gemini (%s)", video.name, config.gemini_modelo)
     conteudo = cliente.analisar_corte(
-        video, duracao_util, config.gemini_modelo, _ganchos_recentes()
+        video,
+        duracao_util,
+        config.gemini_modelo,
+        _ganchos_recentes(),
+        config.gemini_modelo_reserva,
     )
     logger.info(
         "Gemini: título=%r gancho=%r texto=%r segundo=%.2f",
@@ -332,7 +336,7 @@ def _preparar_com_abertura(
             "estilo": sorteio.estilo.nome,
             "rotacao": sorteio.rotacao,
             "voz": config.tts_voz,
-            "modelo": config.gemini_modelo,
+            "modelo": cliente.modelo_usado,
             "duracao_final": round(duracao_final, 2),
             "erro": None,
         },

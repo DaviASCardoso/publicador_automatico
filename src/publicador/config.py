@@ -44,6 +44,9 @@ class AppConfig(BaseModel):
     # config.json antigo continua válido.
     abertura_ativa: bool = True
     gemini_modelo: str = Field(default="gemini-3.8-flash", min_length=1)
+    # Usado nas últimas tentativas se o principal estiver sobrecarregado.
+    # null = insiste só no principal.
+    gemini_modelo_reserva: str | None = "gemini-3.6-flash"
     gemini_modelo_tts: str = Field(default="gemini-3.8-flash-tts", min_length=1)
     tts_voz: str = Field(default="Fenrir", min_length=1)
     # Nos modelos TTS 3.x o estilo vai como anotação (não é falado); o Google
