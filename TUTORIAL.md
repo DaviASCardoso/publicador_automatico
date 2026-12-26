@@ -227,6 +227,9 @@ Em `/srv/publicador/config.json` (crie se ainda não existir):
   `"horario_publicacao": "18:00"` continuam funcionando sem alteração: o
   daemon migra automaticamente para `"horarios_publicacao": ["18:00"]` ao
   carregar.
+  Um horário adicionado depois de já ter passado só vale a partir do dia
+  seguinte (o log avisa). Já um horário que venceu com o serviço fora do ar é
+  recuperado: o vídeo sai assim que ele volta, no mesmo dia.
 - `plataformas_ativas`: lista com as plataformas em que o daemon deve
   publicar — aceita `"youtube"` e `"tiktok"`. Não pode ficar vazia. Se a
   chave for omitida, o padrão é as duas ativas (`["youtube", "tiktok"]`), pra

@@ -196,6 +196,7 @@ Nenhuma chave nova é obrigatória: sem elas, vale o padrão da tabela abaixo
 
   "abertura_ativa": true,
   "gemini_modelo": "gemini-3.8-flash",
+  "gemini_modelo_reserva": "gemini-3.6-flash",
   "gemini_modelo_tts": "gemini-3.8-flash-tts",
   "tts_voz": "Fenrir",
   "tts_prompt_estilo": "locutor brasileiro de vídeo curto, empolgado e intrigante, ritmo rápido",
@@ -211,6 +212,7 @@ Nenhuma chave nova é obrigatória: sem elas, vale o padrão da tabela abaixo
 |---|---|---|
 | `abertura_ativa` | `true` | `false` volta ao comportamento antigo (posta o corte puro). |
 | `gemini_modelo` | `gemini-3.8-flash` | Modelo que assiste ao corte e escreve os textos. |
+| `gemini_modelo_reserva` | `gemini-3.6-flash` | Usado nas 2 últimas das 5 tentativas, se o principal estiver sobrecarregado. `null` insiste só no principal. |
 | `gemini_modelo_tts` | `gemini-3.8-flash-tts` | Modelo da narração. Também aceita os antigos `*-2.5-*-tts` (desligados pelo Google em 30/01/2027). |
 | `tts_voz` | `Fenrir` | Voz pronta (seção 4.1). |
 | `tts_prompt_estilo` | ver acima | Como a voz deve soar. Frase curta: estilo longo faz a voz variar. |
@@ -257,6 +259,11 @@ INFO publicador.conteudo: Abertura montada: estilo=amarelo_contorno rotação=-3
 ```
 
 ### 5.4 Quando a IA falha
+
+Em pico de demanda (`HTTP 503`, `HTTP 429` ou `Read timed out`), o daemon faz
+até 5 tentativas, com esperas de 1, 2, 4 e 5 minutos; as duas últimas usam o
+modelo reserva. Por isso a postagem pode atrasar uns 40 minutos num dia ruim.
+O campo `modelo` do `.json` em `postados/` diz qual modelo respondeu.
 
 Se faltar a chave, a cota acabar, o Gemini/TTS der erro ou o ffmpeg falhar, o
 vídeo é publicado **sem abertura** (mas com o encerramento), com o título vindo do nome do arquivo
