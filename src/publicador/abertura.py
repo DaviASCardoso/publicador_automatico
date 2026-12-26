@@ -2,8 +2,9 @@
 
 Abertura = frame estático do corte com zoom crescendo durante a narração do
 gancho e o texto de tela estilizado por cima (estilo e leve rotação
-sorteados). Depois dela o corte segue normal, em 1080x1920, cortado no fim se
-preciso para caber no limite de duração do Shorts.
+sorteados). Depois dela o corte segue normal, em 1080x1920, e no fim entra o
+encerramento (ver encerramento.py). Se o total passar do limite do Shorts,
+quem perde o final é o corte, nunca o encerramento.
 
 Pensado para um servidor de 4 GB que divide a máquina com outros serviços:
 - o texto é desenhado uma vez só em PNG pelo Pillow (não precisa de ffmpeg
@@ -142,6 +143,29 @@ def sondar(video: Path) -> InfoVideo:
     )
 
 
+@dataclass(frozen=True)
+class FimCorte:
+    """Ponto em que o corte acaba, quando não é usado até o último quadro."""
+
+    duracao: float
+    limite_video: float  # quadros com pts abaixo disto entram
+    limite_audio: float  # o que falta até `duracao` vira silêncio
+
+
+@dataclass(frozen=True)
+class Encerramento:
+    video: Path  # já normalizado (1080x1920, fps do corte, 48 kHz estéreo)
+    duracao: float
+
+
+@dataclass(frozen=True)
+class Abertura:
+    frame_png: Path
+    texto_png: Path
+    narracao_wav: Path
+    duracao_narracao: float
+
+
 # ----------------------------------------------------------------- texto
 
 
@@ -228,11 +252,11 @@ def desenhar_texto(
 
 # ---------------------------------------------------------------- ffmpeg
 
-_ENQUADRA = (
+ENQUADRA = (
     f"scale={LARGURA}:{ALTURA}:force_original_aspect_ratio=decrease,"
     f"pad={LARGURA}:{ALTURA}:(ow-iw)/2:(oh-ih)/2,setsar=1"
 )
-_AUDIO_PADRAO = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+AUDIO_PADRAO = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
 
 def _prefixo_baixa_prioridade() -> list[str]:
@@ -241,7 +265,8 @@ def _prefixo_baixa_prioridade() -> list[str]:
     return []
 
 
-def _rodar_ffmpeg(args: list[str]) -> None:
+def rodar_ffmpeg(args: list[str]) -> str:
+    """Roda o ffmpeg e devolve o stdout (vazio na maioria dos usos)."""
     cmd = [*_prefixo_baixa_prioridade(), "ffmpeg", "-hide_banner", "-nostdin",
            "-loglevel", "error", "-y", *args]  # fmt: skip
     try:
@@ -252,10 +277,11 @@ def _rodar_ffmpeg(args: list[str]) -> None:
         raise ErroAbertura("ffmpeg passou do tempo limite") from exc
     if proc.returncode != 0:
         raise ErroAbertura(f"ffmpeg falhou: {proc.stderr.strip()[-800:]}")
+    return proc.stdout
 
 
 def extrair_frame(video: Path, segundo: float, destino: Path) -> None:
-    _rodar_ffmpeg(
+    rodar_ffmpeg(
         [
             "-ss",
             f"{segundo:.3f}",
@@ -264,7 +290,7 @@ def extrair_frame(video: Path, segundo: float, destino: Path) -> None:
             "-frames:v",
             "1",
             "-vf",
-            _ENQUADRA,
+            ENQUADRA,
             str(destino),
         ]  # fmt: skip
     )
@@ -272,78 +298,127 @@ def extrair_frame(video: Path, segundo: float, destino: Path) -> None:
         raise ErroAbertura(f"Nenhum frame extraído no segundo {segundo:.2f}")
 
 
-def montar(
-    video: Path,
-    info: InfoVideo,
-    frame_png: Path,
-    texto_png: Path,
-    narracao_wav: Path,
-    duracao_narracao: float,
-    saida: Path,
-    duracao_maxima: float,
-    threads: int,
-) -> float:
-    """Gera `saida` (abertura + corte) e devolve a duração final em segundos."""
-    fps = info.fps
-    dur_abertura = round(duracao_narracao + _FOLGA_APOS_NARRACAO, 3)
-    n_frames = max(1, math.ceil(dur_abertura * fps))
-    dur_abertura = n_frames / fps
-
-    with Image.open(texto_png) as t:
+def _trecho_abertura(
+    abertura: Abertura, fps: float, n_frames: int, entradas: list[str]
+) -> list[str]:
+    """Entradas 0, 1 e 2 do ffmpeg; produz [av][aa]."""
+    duracao = n_frames / fps
+    with Image.open(abertura.texto_png) as t:
         alt_texto = t.height
     y_texto = max(40, round(ALTURA * _CENTRO_TEXTO_Y - alt_texto / 2))
-
-    entradas = [
-        "-i", str(frame_png),
-        "-loop", "1", "-framerate", f"{fps}", "-t", f"{dur_abertura:.3f}",
-        "-i", str(texto_png),
-        "-i", str(narracao_wav),
-        "-i", str(video),
+    entradas += [
+        "-i", str(abertura.frame_png),
+        "-loop", "1", "-framerate", f"{fps}", "-t", f"{duracao:.3f}",
+        "-i", str(abertura.texto_png),
+        "-i", str(abertura.narracao_wav),
     ]  # fmt: skip
-    if info.tem_audio:
-        audio_corte = f"[3:a]{_AUDIO_PADRAO}[ca]"
-    else:
-        entradas += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
-        audio_corte = f"[4:a]atrim=0:{info.duracao:.3f},{_AUDIO_PADRAO}[ca]"
-
     # Upscale 2x antes do zoompan: sem isso o zoom "treme" (arredondamento
     # de pixel inteiro do zoompan).
-    filtro = ";".join([
+    return [
         f"[0:v]scale={LARGURA * 2}:{ALTURA * 2},"
         f"zoompan=z='1+{_ZOOM_EXTRA}*on/{n_frames}'"
         ":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
         f":d={n_frames}:s={LARGURA}x{ALTURA}:fps={fps},setsar=1[fundo]",
         "[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1[txt]",
-        f"[fundo][txt]overlay=x=(W-w)/2:y={y_texto}:shortest=1,"
-        "format=yuv420p[av]",
-        f"[2:a]{_AUDIO_PADRAO},apad,atrim=0:{dur_abertura:.3f}[aa]",
-        f"[3:v]{_ENQUADRA},fps={fps},format=yuv420p[cv]",
-        audio_corte,
-        "[av][aa][cv][ca]concat=n=2:v=1:a=1[ov][oa]",
-    ])  # fmt: skip
+        f"[fundo][txt]overlay=x=(W-w)/2:y={y_texto}:shortest=1,format=yuv420p[av]",
+        f"[2:a]{AUDIO_PADRAO},apad,atrim=0:{duracao:.3f}[aa]",
+    ]
 
-    total = dur_abertura + info.duracao
-    limite = duracao_maxima - 0.1
-    corte_final: list[str] = []
-    if total > limite:
+
+def montar(
+    video: Path,
+    info: InfoVideo,
+    saida: Path,
+    duracao_maxima: float,
+    threads: int,
+    abertura: Abertura | None = None,
+    fim: FimCorte | None = None,
+    encerramento: Encerramento | None = None,
+) -> float:
+    """Gera `saida` ([abertura +] corte [+ encerramento]) numa única passada
+    e devolve a duração final em segundos."""
+    fps = info.fps
+    entradas: list[str] = []
+    filtro: list[str] = []
+    trechos = ""
+    dur_abertura = 0.0
+    if abertura is not None:
+        n_frames = max(
+            1,
+            math.ceil(round(abertura.duracao_narracao + _FOLGA_APOS_NARRACAO, 3) * fps),
+        )
+        dur_abertura = n_frames / fps
+        filtro += _trecho_abertura(abertura, fps, n_frames, entradas)
+        trechos += "[av][aa]"
+    dur_encerramento = encerramento.duracao if encerramento else 0.0
+
+    dur_corte = fim.duracao if fim else info.duracao
+    disponivel = duracao_maxima - 0.1 - dur_abertura - dur_encerramento
+    if dur_corte > disponivel:
+        if disponivel < 1:
+            raise ErroAbertura(
+                "Abertura e encerramento não deixam espaço para o corte em "
+                f"{duracao_maxima:.0f}s"
+            )
         logger.warning(
-            "Abertura + corte = %.1fs passa do limite de %.0fs; o fim do corte "
-            "será cortado em %.1fs",
-            total, duracao_maxima, total - limite,
+            "Total de %.1fs passa do limite de %.0fs; o fim do corte será "
+            "cortado em %.1fs",
+            dur_abertura + dur_corte + dur_encerramento, duracao_maxima,
+            dur_corte - disponivel,
         )  # fmt: skip
-        corte_final = ["-t", f"{limite:.3f}"]
-        total = limite
+        dur_corte = disponivel
+        fim = FimCorte(
+            duracao=disponivel,
+            limite_video=disponivel,
+            limite_audio=min(disponivel, fim.limite_audio if fim else disponivel),
+        )
 
-    _rodar_ffmpeg([
+    i_corte = entradas.count("-i")
+    entradas += ["-i", str(video)]
+    if info.tem_audio:
+        audio_corte = f"[{i_corte}:a]"
+    else:
+        audio_corte = f"[{i_corte + 1}:a]"
+        entradas += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    corta_video = f"trim=end={fim.limite_video:.6f}," if fim else ""
+    if fim:
+        # Fade mínimo só para o corte seco não estalar.
+        fade = min(0.02, fim.limite_audio)
+        corta_audio = (
+            f",atrim=end={fim.limite_audio:.6f}"
+            f",afade=t=out:st={fim.limite_audio - fade:.6f}:d={fade:.6f}"
+            f",apad=whole_dur={dur_corte:.6f},atrim=end={dur_corte:.6f}"
+        )
+    elif not info.tem_audio:
+        corta_audio = f",atrim=end={dur_corte:.6f}"
+    else:
+        corta_audio = ""
+    filtro += [
+        f"[{i_corte}:v]{corta_video}{ENQUADRA},fps={fps},format=yuv420p[cv]",
+        f"{audio_corte}{AUDIO_PADRAO}{corta_audio}[ca]",
+    ]
+    trechos += "[cv][ca]"
+
+    if encerramento is not None:
+        i_enc = entradas.count("-i")
+        entradas += ["-i", str(encerramento.video)]
+        filtro += [
+            f"[{i_enc}:v]setsar=1,fps={fps},format=yuv420p[ev]",
+            f"[{i_enc}:a]{AUDIO_PADRAO}[ea]",
+        ]
+        trechos += "[ev][ea]"
+
+    n_trechos = trechos.count("[") // 2
+    filtro.append(f"{trechos}concat=n={n_trechos}:v=1:a=1[ov][oa]")
+    rodar_ffmpeg([
         *entradas,
-        "-filter_complex", filtro,
+        "-filter_complex", ";".join(filtro),
         "-filter_complex_threads", str(threads),
         "-map", "[ov]", "-map", "[oa]",
-        *corte_final,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
         "-profile:v", "high", "-pix_fmt", "yuv420p", "-threads", str(threads),
         "-c:a", "aac", "-b:a", "160k",
         "-movflags", "+faststart",
         str(saida),
     ])  # fmt: skip
-    return total
+    return dur_abertura + dur_corte + dur_encerramento
