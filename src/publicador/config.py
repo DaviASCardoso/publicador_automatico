@@ -56,6 +56,11 @@ class AppConfig(BaseModel):
     ffmpeg_threads: int = Field(default=2, ge=1, le=8)
     fonte_texto: str | None = None
 
+    # Vídeo colado no fim de todo corte (pedido de inscrição). O caminho é o
+    # do servidor; relativo vale a partir da pasta compartilhada. null desliga
+    # o encerramento e também a remoção da tela final do Vizard.
+    video_encerramento: str | None = "/srv/publicador/muscultura-cta.mp4"
+
     @model_validator(mode="before")
     @classmethod
     def _migra_horario_singular(cls, data: object) -> object:
