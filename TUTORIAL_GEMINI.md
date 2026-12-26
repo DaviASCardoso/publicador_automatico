@@ -202,7 +202,8 @@ Nenhuma chave nova é obrigatória: sem elas, vale o padrão da tabela abaixo
   "anexar_legenda_fixa": true,
   "duracao_maxima_segundos": 180,
   "ffmpeg_threads": 2,
-  "fonte_texto": null
+  "fonte_texto": null,
+  "video_encerramento": "/srv/publicador/muscultura-cta.mp4"
 }
 ```
 
@@ -214,9 +215,10 @@ Nenhuma chave nova é obrigatória: sem elas, vale o padrão da tabela abaixo
 | `tts_voz` | `Fenrir` | Voz pronta (seção 4.1). |
 | `tts_prompt_estilo` | ver acima | Como a voz deve soar. Frase curta: estilo longo faz a voz variar. |
 | `anexar_legenda_fixa` | `true` | Descrição = legenda gerada + `legenda.txt` embaixo (links, hashtags fixas). `false` usa só a gerada. |
-| `duracao_maxima_segundos` | `180` | Limite do Shorts. Se abertura + corte passar disso, o fim do corte é cortado. |
+| `duracao_maxima_segundos` | `180` | Limite do Shorts. Se abertura + corte + encerramento passar disso, o fim do corte é cortado (o encerramento fica inteiro). |
 | `ffmpeg_threads` | `2` | Núcleos que o ffmpeg pode usar. Menos = mais lento, porém mais leve para o Home Assistant e o Jarvis. |
 | `fonte_texto` | `null` | Caminho de outra fonte `.ttf`; `null` usa a Anton embutida. |
+| `video_encerramento` | `/srv/publicador/muscultura-cta.mp4` | Vídeo colado no fim de todo corte. Ver [TUTORIAL_ENCERRAMENTO.md](TUTORIAL_ENCERRAMENTO.md). |
 
 Como antes, o daemon relê o `config.json` a cada minuto, então mudar voz,
 estilo ou ligar/desligar não exige reiniciar.
@@ -257,7 +259,7 @@ INFO publicador.conteudo: Abertura montada: estilo=amarelo_contorno rotação=-3
 ### 5.4 Quando a IA falha
 
 Se faltar a chave, a cota acabar, o Gemini/TTS der erro ou o ffmpeg falhar, o
-vídeo é publicado **sem abertura**, com o título vindo do nome do arquivo
+vídeo é publicado **sem abertura** (mas com o encerramento), com o título vindo do nome do arquivo
 (sem os `_`) e a legenda de `legenda.txt`. O log mostra:
 
 ```
