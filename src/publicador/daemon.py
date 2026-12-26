@@ -227,8 +227,36 @@ def _horario_pendente(horarios: list[str], hora_atual: str, hoje: date) -> str |
         for h in horarios
         if h <= hora_atual
         and not state.ja_publicou_neste_horario(paths.STATE_PATH, hoje, h)
+        and not state.pulado_hoje(paths.STATE_PATH, hoje, h)
     )
     return pendentes[0] if pendentes else None
+
+
+# Última leitura do config neste processo (None logo após iniciar).
+_ultima_leitura: datetime | None = None
+
+
+def _registrar_horarios(horarios: list[str], agora: datetime) -> None:
+    """Horário criado depois de já ter passado só vale a partir de amanhã.
+
+    Compara com a leitura anterior do config, não com agora: um horário criado
+    e vencido enquanto o daemon estava ocupado postando ainda vale hoje."""
+    global _ultima_leitura
+    if _ultima_leitura is None:
+        visto_ate = agora.strftime("%H:%M")
+    elif _ultima_leitura.date() < agora.date():
+        visto_ate = "00:00"
+    else:
+        visto_ate = _ultima_leitura.strftime("%H:%M")
+    for horario in state.registrar_horarios(
+        paths.STATE_PATH, agora.date(), horarios, visto_ate
+    ):
+        logger.info(
+            "Horário %s foi adicionado depois de já ter passado: vale a partir "
+            "de amanhã",
+            horario,
+        )
+    _ultima_leitura = agora
 
 
 def _tick(
@@ -251,6 +279,7 @@ def _tick(
     agora = datetime.now(_TZ_SAO_PAULO)
     hora_atual = agora.strftime("%H:%M")
 
+    _registrar_horarios(config_atual.horarios_publicacao, agora)
     horario = _horario_pendente(
         config_atual.horarios_publicacao, hora_atual, agora.date()
     )
